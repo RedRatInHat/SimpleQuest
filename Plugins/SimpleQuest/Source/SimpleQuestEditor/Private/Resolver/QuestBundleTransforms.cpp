@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "Resolver/QuestBundleTransforms.h"
+#include "Resolver/QuestEdgeVerbs.h"
 
 #include "Resolver/QuestDataBundle.h"
 #include "Resolver/QuestFlowConventions.h"
@@ -231,18 +232,19 @@ void QuestBundle_ApplyWireBindings(FQuestDataBundle& Bundle, const UQuestImportM
 static const FQuestWireBinding* FindClaimingWireBinding(const FQuestDataEdge& Edge, const UQuestImportMapping& Mapping,
                                                  const TMap<FString, const UQuestlineNodeBase*>& NodeByGuid)
 {
-	FString Verb = Edge.Type, Pin;
-	int32 Open, Close;
-	if (Edge.Type.FindChar(TEXT('('), Open) && Edge.Type.FindLastChar(TEXT(')'), Close) && Close > Open)
+	const auto Selector = QuestEdgeVerbs::Parse(Edge.Type);
+	if (Selector.SourceCategory.IsNone()) return nullptr;
+	const FString& Pin = Selector.PinName;
+	auto MatchesRole = [&Selector](const FQuestWireBinding& Binding)
 	{
-		Verb = Edge.Type.Left(Open);
-		Pin  = Edge.Type.Mid(Open + 1, Close - Open - 1);
-	}
+		const auto Mapped = QuestEdgeVerbs::Parse(Binding.EdgeVerb.ToString());
+		return Mapped.SourceCategory == Selector.SourceCategory && Mapped.TargetCategory() == Selector.TargetCategory();
+	};
 
 	for (const FQuestWireBinding& W : Mapping.WireBindings)
 	{
 		if (W.SourceColumn.IsNone() || W.Qualifier.IsEmpty()) continue;
-		if (W.EdgeVerb.ToString() != Verb) continue;
+		if (!MatchesRole(W)) continue;
 		// The pin's real name is the full tag; the panel offers the outcome LABEL. Accept either, as the import does.
 		if (W.Qualifier == Pin) return &W;
 		if (FSimpleQuestEditorUtilities::GetOutcomeLabel(FName(*Pin)).ToString() == W.Qualifier) return &W;
@@ -250,20 +252,21 @@ static const FQuestWireBinding* FindClaimingWireBinding(const FQuestDataEdge& Ed
 
 	const UQuestlineNodeBase* const* Found = NodeByGuid.Find(Edge.From);
 	if (!Found || !*Found) return nullptr;
-	const FName WantCategory = FSimpleQuestEditorUtilities::PinCategoryForEdgeVerb(Verb);
-	if (WantCategory.IsNone()) return nullptr;
-
 	const UEdGraphPin* DefaultPin = nullptr;
 	for (UEdGraphPin* P : (*Found)->Pins)
 	{
-		if (P && P->Direction == EGPD_Output && P->PinType.PinCategory == WantCategory) { DefaultPin = P; break; }
+		if (P && P->Direction == EGPD_Output && !P->bOrphanedPin && P->PinType.PinCategory == Selector.SourceCategory)
+		{
+			DefaultPin = P;
+			break;
+		}
 	}
 	if (!DefaultPin || DefaultPin->PinName.ToString() != Pin) return nullptr;
 
 	for (const FQuestWireBinding& W : Mapping.WireBindings)
 	{
 		if (W.SourceColumn.IsNone() || !W.Qualifier.IsEmpty()) continue;
-		if (W.EdgeVerb.ToString() == Verb) return &W;
+		if (MatchesRole(W)) return &W;
 	}
 	return nullptr;
 }

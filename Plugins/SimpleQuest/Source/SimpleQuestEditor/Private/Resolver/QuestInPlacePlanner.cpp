@@ -4,6 +4,7 @@
 #include "Resolver/QuestInPlacePlanner.h"
 
 #include "Quests/QuestlineGraph.h"
+#include "Nodes/QuestlineNode_ContentBase.h"
 #include "Nodes/QuestlineNode_Entry.h"
 #include "UObject/StrongObjectPtr.h"
 #include "UObject/UnrealType.h"
@@ -202,19 +203,26 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 		{
 			CollectQuestWireEdges(Pair.Value, *Policy, LiveEdges);
 		}
-		// Only Entry has an output whose owner changes with an importable property. Generate its proposed pins
-		// through the same property reader and pin builder as a fresh import, without touching the graph.
-		TArray<TStrongObjectPtr<UQuestlineNode_Entry>> Previews;
+		// Preview property-driven layouts through the same property reader and pin builder as a fresh import.
+		// Entry defines the incoming signal's output. A content row can expose or hide the target's Deactivate input.
+		TArray<TStrongObjectPtr<UQuestlineNodeBase>> Previews;
 		TMap<FString, UQuestlineNodeBase*> IncomingPinLayouts;
 		for (const FQuestNodePlanEntry& PlanEntry : OutPlan.Entries)
 		{
 			const bool bCreate = PlanEntry.Action == EQuestNodePlanAction::Create;
 			if (!bCreate && PlanEntry.Action != EQuestNodePlanAction::Update) continue;
-			const auto* Live = Cast<UQuestlineNode_Entry>(NodeByGuid.FindRef(PlanEntry.Guid));
-			UClass* EntryClass = bCreate ? ResolveQuestBundleClass(PlanEntry.ClassName) : Live ? Live->GetClass() : nullptr;
-			if (!EntryClass || !EntryClass->IsChildOf(UQuestlineNode_Entry::StaticClass())) continue;
+			const auto* Live = NodeByGuid.FindRef(PlanEntry.Guid);
+			UClass* NodeClass = bCreate ? ResolveQuestBundleClass(PlanEntry.ClassName) : Live ? Live->GetClass() : nullptr;
+			if (!NodeClass) continue;
+			const bool bEntry = NodeClass->IsChildOf(UQuestlineNode_Entry::StaticClass());
+			const bool bContentLayout = NodeClass->IsChildOf(UQuestlineNode_ContentBase::StaticClass()) &&
+				(bCreate || PlanEntry.Changes.ContainsByPredicate([](const FQuestPropertyChange& Change)
+				{
+					return Change.Kind == EQuestPropertyChangeKind::Edit && Change.Property == TEXT("bShowDeactivationPins");
+				}));
+			if (!bEntry && !bContentLayout) continue;
 
-			auto* Preview = NewObject<UQuestlineNode_Entry>(GetTransientPackage(), EntryClass, NAME_None, RF_Transient);
+			auto* Preview = NewObject<UQuestlineNodeBase>(GetTransientPackage(), NodeClass, NAME_None, RF_Transient);
 			Previews.Emplace(Preview);
 			if (bCreate)
 			{
@@ -222,24 +230,34 @@ void PlanQuestInPlace(const UQuestlineGraph& Target, const FQuestDataBundle& Bun
 			}
 			else
 			{
-				Preview->IncomingSignals = Live->IncomingSignals;
-				Preview->bShowDeactivationPins = Live->bShowDeactivationPins;
+				if (auto* Entry = Cast<UQuestlineNode_Entry>(Preview))
+				{
+					const auto* LiveEntry = CastChecked<UQuestlineNode_Entry>(Live);
+					Entry->IncomingSignals = LiveEntry->IncomingSignals;
+					Entry->bShowDeactivationPins = LiveEntry->bShowDeactivationPins;
+				}
+				else
+				{
+					CastChecked<UQuestlineNode_ContentBase>(Preview)->bShowDeactivationPins =
+						CastChecked<UQuestlineNode_ContentBase>(Live)->bShowDeactivationPins;
+				}
 				for (const FQuestPropertyChange& Change : PlanEntry.Changes)
 				{
 					if (Change.Kind != EQuestPropertyChangeKind::Edit
-						|| (Change.Property != TEXT("IncomingSignals") && Change.Property != TEXT("bShowDeactivationPins")))
+						|| (Change.Property != TEXT("bShowDeactivationPins") && !(bEntry && Change.Property == TEXT("IncomingSignals"))))
 					{
 						continue;
 					}
-					const FProperty* Property = FindFProperty<FProperty>(EntryClass, *Change.Property);
+					const FProperty* Property = FindFProperty<FProperty>(NodeClass, *Change.Property);
 					if (!Property || !RestoreQuestCell(Property, Property->ContainerPtrToValuePtr<void>(Preview), Change.IncomingValue))
 					{
-						OutPlan.Refusals.Add(FString::Printf(TEXT("Cannot restore '%s' on Entry '%s'."), *Change.Property, *PlanEntry.Key));
+						OutPlan.Refusals.Add(FString::Printf(TEXT("Cannot restore '%s' on node '%s'."), *Change.Property, *PlanEntry.Key));
 					}
 				}
 			}
 			Preview->AllocateDefaultPins();
-			if (!Preview->HasConsistentSignalPinOwners(Live))
+			const auto* Entry = Cast<UQuestlineNode_Entry>(Preview);
+			if (Entry && !Entry->HasConsistentSignalPinOwners(Cast<UQuestlineNode_Entry>(Live)))
 			{
 				OutPlan.Refusals.Add(FString::Printf(TEXT("Entry '%s' assigns one persistent pin to different incoming signals."), *PlanEntry.Key));
 			}

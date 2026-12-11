@@ -11,6 +11,15 @@
 #include "Quests/Types/SimpleQuestObjectiveSaveState.h"
 #include "SimpleQuestSaveSnapshot.generated.h"
 
+USTRUCT()
+struct SIMPLEQUEST_API FSimpleQuestDeferredEntryQueue
+{
+	GENERATED_BODY()
+
+	UPROPERTY(SaveGame)
+	TArray<FQuestObjectiveRuntimeContext> Activations;
+};
+
 /**
  * Serializable snapshot of all SimpleQuest runtime state, captured via UQuestStateSubsystem::CaptureSnapshot
  * and restored via ApplySnapshot. Consumers embed this in their own USaveGame (a monolithic game save or a
@@ -84,6 +93,10 @@ struct SIMPLEQUEST_API FSimpleQuestSaveSnapshot
 	 */
 	UPROPERTY(SaveGame)
 	TMap<FGuid, FQuestObjectiveRuntimeContext> DeferredActivations;
+
+	/** Ordered arrivals on deferred Quest containers, keyed by placement GUID. Older saves carry one context above. */
+	UPROPERTY(SaveGame)
+	TMap<FGuid, FSimpleQuestDeferredEntryQueue> DeferredEntryQueues;
 	
 	/**
 	 * Per-instance objective progress (e.g. a counting objective's CurrentElements), keyed by the owning Step's

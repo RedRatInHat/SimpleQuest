@@ -1380,6 +1380,14 @@ void UQuestManagerSubsystem::RestoreQuestlineGraph(UQuestlineGraph* Graph)
             if (const FQuestObjectiveRuntimeContext* DeferredCtx = PendingDeferredActivations.Find(NodeGuid))
             {
                 Node->PendingActivationContext = *DeferredCtx;
+                if (auto* Quest = Cast<UQuest>(Node))
+                {
+                    FSimpleQuestDeferredEntryQueue Queue;
+                    if (PendingDeferredEntryQueues.RemoveAndCopyValue(NodeGuid, Queue))
+                        Quest->PendingEntryActivations = MoveTemp(Queue.Activations);
+                    else
+                        Quest->PendingEntryActivations = {*DeferredCtx};
+                }
                 PendingDeferredActivations.Remove(NodeGuid);
                 Node->Activate(Node->GetContextualTag());
                 ++RearmedCount;
@@ -1515,6 +1523,27 @@ TMap<FGuid, FQuestObjectiveRuntimeContext> UQuestManagerSubsystem::CaptureDeferr
         Out.FindOrAdd(NodeGuid) = Node->PendingActivationContext;
     }
     return Out;
+}
+
+void UQuestManagerSubsystem::CaptureDeferredQuestState(FSimpleQuestSaveSnapshot& Snapshot) const
+{
+    Snapshot.DeferredActivations = CaptureDeferredActivations();
+    Snapshot.DeferredEntryQueues.Reset();
+    for (const auto& [Tag, Node] : LoadedNodeInstances)
+    {
+        const auto* Quest = Cast<UQuest>(Node.Get());
+        if (Quest && !Quest->PendingEntryActivations.IsEmpty() && Snapshot.DeferredActivations.Contains(Quest->GetQuestGuid()))
+        {
+            auto& Queue = Snapshot.DeferredEntryQueues.FindOrAdd(Quest->GetQuestGuid());
+            if (Queue.Activations.IsEmpty()) Queue.Activations = Quest->PendingEntryActivations;
+        }
+    }
+}
+
+void UQuestManagerSubsystem::StashPendingRestore(const FSimpleQuestSaveSnapshot& Snapshot)
+{
+    StashPendingRestore(Snapshot.ActiveGraphs, Snapshot.DeferredActivations, Snapshot.ObjectiveStates);
+    PendingDeferredEntryQueues = Snapshot.DeferredEntryQueues;
 }
 
 TMap<FGuid, FSimpleQuestObjectiveSaveState> UQuestManagerSubsystem::CaptureObjectiveStates() const

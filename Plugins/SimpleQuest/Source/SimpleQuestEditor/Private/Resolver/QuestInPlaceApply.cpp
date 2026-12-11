@@ -8,6 +8,7 @@
 #include "EdGraph/EdGraphPin.h"
 #include "Quests/QuestlineGraph.h"
 #include "Resolver/QuestDataBundle.h"
+#include "Resolver/QuestEdgeVerbs.h"
 #include "Resolver/QuestGraphBuilder.h"
 #include "Resolver/QuestInstancedChildren.h"
 #include "Resolver/QuestNodeIdentity.h"
@@ -343,14 +344,18 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			if (!FromNode || !ToNode) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: endpoint missing"), *Edge.From, *Edge.To)); continue; }
 
 			UEdGraphPin* SourcePin = ResolvePlannedOutput(*FromNode, Edge);
-			UEdGraphPin* DestPin   = SourcePin ? ResolveQuestDestPin(*ToNode, SourcePin->PinType.PinCategory, Edge.Type) : nullptr;
-			if (!SourcePin || !DestPin) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: pin unresolved"), *Edge.From, *Edge.To)); continue; }
+			if (!SourcePin) { OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s -> %s: source pin unresolved"), *Edge.From, *Edge.To)); continue; }
 
 			// Break it ONLY when a direct link is what is actually there. The plan's edges are knot-collapsed, so this
 			// relationship may run through reroute knots that fan out to other targets as well - breaking the first hop
 			// would remove those relationships too, and deleting the chain would destroy routing placed deliberately.
 			// Neither is derivable from the data, so a knot-routed removal is reported instead of guessed at.
-			if (!SourcePin->LinkedTo.Contains(DestPin))
+			const FName TargetCategory = QuestEdgeVerbs::Parse(Edge.Type).TargetCategory();
+			const auto* LinkedTarget = SourcePin->LinkedTo.FindByPredicate([&](const UEdGraphPin* Input)
+			{
+				return Input && Input->GetOwningNode() == *ToNode && Input->PinType.PinCategory == TargetCategory;
+			});
+			if (!LinkedTarget)
 			{
 				OutResult.Skipped.Add(FString::Printf(TEXT("removed edge %s %s %s is routed through reroute nodes - "
 					"rewire it by hand, or the knots' other targets would go with it"), *Edge.From, *Edge.Type, *Edge.To));
@@ -358,7 +363,7 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 			}
 			(*FromNode)->Modify();
 			(*ToNode)->Modify();
-			SourcePin->BreakLinkTo(DestPin);
+			SourcePin->BreakLinkTo(*LinkedTarget);
 			++OutResult.EdgesChanged;
 		}
 

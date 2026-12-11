@@ -388,10 +388,19 @@ TSharedRef<SDockTab> FQuestlineGraphEditor::SpawnGraphViewportTab(const FSpawnTa
         .OnCrumbClicked(FOnQuestlineCrumbClicked::CreateSP(this, &FQuestlineGraphEditor::NavigateTo))
         .OnDelimiterClicked(FOnQuestlineDelimiterClicked::CreateSP(this, &FQuestlineGraphEditor::NavigateToLocation));
 
-    NavigateTo(QuestlineGraph->QuestlineEdGraph);
+    UEdGraph* Current = GraphBackwardStack.IsEmpty() ? nullptr : GraphBackwardStack.Last().Get();
+    if (IsOwnedGraph(Current))
+    {
+        ShowGraph(Current);
+    }
+    else
+    {
+        NavigateTo(QuestlineGraph->QuestlineEdGraph);
+    }
 
     return SNew(SDockTab)
         .Label(NSLOCTEXT("SimpleQuestEditor", "GraphViewportTabLabel", "Questline Graph"))
+        .OnTabClosed(SDockTab::FOnTabClosedCallback::CreateSP(this, &FQuestlineGraphEditor::OnGraphViewportClosed))
         [
             SNew(SOverlay)
 
@@ -460,6 +469,14 @@ TSharedRef<SDockTab> FQuestlineGraphEditor::SpawnGraphViewportTab(const FSpawnTa
                 ]
             ]
         ];
+}
+
+void FQuestlineGraphEditor::OnGraphViewportClosed(TSharedRef<SDockTab>)
+{
+    if (GraphPanelContainer) GraphPanelContainer->SetContent(SNullWidget::NullWidget);
+    GraphEditorWidget.Reset();
+    GraphPanelContainer.Reset();
+    BreadcrumbBar.Reset();
 }
 
 SGraphEditor::FGraphEditorEvents FQuestlineGraphEditor::MakeGraphEvents()
@@ -1880,9 +1897,25 @@ void FQuestlineGraphEditor::AddGraphEditorPinActionsToContextMenu(FToolMenuSecti
 
 void FQuestlineGraphEditor::NavigateTo(UEdGraph* Graph)
 {
-    if (!IsOwnedGraph(Graph) || (!GraphBackwardStack.IsEmpty() && GraphBackwardStack.Last().Get() == Graph)) return;
-    if (!bIsNavigatingHistory) GraphForwardStack.Empty();
-    GraphBackwardStack.Add(Graph);
+    if (!IsOwnedGraph(Graph)) return;
+    const bool bAlreadyCurrent = !GraphBackwardStack.IsEmpty() && GraphBackwardStack.Last().Get() == Graph;
+    if (!bAlreadyCurrent)
+    {
+        if (!bIsNavigatingHistory) GraphForwardStack.Empty();
+        GraphBackwardStack.Add(Graph);
+    }
+    if (GraphPanelContainer.IsValid())
+    {
+        if (!bAlreadyCurrent) ShowGraph(Graph);
+    }
+    else if (auto Tabs = GetAssociatedTabManager())
+    {
+        Tabs->TryInvokeTab(GraphViewportTabId);
+    }
+}
+
+void FQuestlineGraphEditor::ShowGraph(UEdGraph* Graph)
+{
     if (!GraphChangedHandles.Contains(Graph))
         GraphChangedHandles.Add(Graph, Graph->AddOnGraphChangedHandler(FOnGraphChanged::FDelegate::CreateSP(this, &FQuestlineGraphEditor::OnGraphChanged)));
 

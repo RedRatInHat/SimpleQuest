@@ -19,6 +19,7 @@
 #include "Quests/Types/PrereqLeafSubscription.h"
 #include "Quests/Types/QuestAdvancementHold.h"
 #include "Quests/Types/SimpleQuestObjectiveSaveState.h"
+#include "Quests/Types/SimpleQuestSaveSnapshot.h"
 #include "QuestManagerSubsystem.generated.h"
 
 
@@ -340,8 +341,12 @@ protected:
 	{
 		PendingRestoreGraphs = Graphs;
 		PendingDeferredActivations = Deferred;
+		PendingDeferredEntryQueues.Reset();
 		PendingObjectiveStates = ObjectiveStates;
 	}
+
+	void StashPendingRestore(const FSimpleQuestSaveSnapshot& Snapshot);
+	void CaptureDeferredQuestState(FSimpleQuestSaveSnapshot& Snapshot) const;
 
 	/** The prereq-deferred activations currently armed on loaded nodes, keyed by contextual tag. Read by snapshot capture. */
 	virtual TMap<FGuid, FQuestObjectiveRuntimeContext> CaptureDeferredActivations() const;
@@ -928,6 +933,8 @@ private:
 	 */
 	TArray<FSoftObjectPath> PendingRestoreGraphs;
 	TMap<FGuid, FQuestObjectiveRuntimeContext> PendingDeferredActivations;
+	UPROPERTY(Transient)
+	TMap<FGuid, FSimpleQuestDeferredEntryQueue> PendingDeferredEntryQueues;
 	TMap<FGuid, FSimpleQuestObjectiveSaveState> PendingObjectiveStates;
 
 	/**

@@ -279,7 +279,7 @@ void USimpleQuestBlueprintLibrary::ApplyQuestSnapshot(const UObject* WorldContex
 
     if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
     {
-        Manager->StashPendingRestore(Snapshot.ActiveGraphs, Snapshot.DeferredActivations, Snapshot.ObjectiveStates);
+        Manager->StashPendingRestore(Snapshot);
         if (bRestoreOnNextLevelLoad)
         {
             Manager->ArmRestoreOnNextLevelLoad();
@@ -363,7 +363,7 @@ FSimpleQuestSaveSnapshot USimpleQuestBlueprintLibrary::CaptureQuestState(const U
     if (UQuestManagerSubsystem* Manager = GetQuestManagerSubsystem(WorldContext))
     {
         Snapshot.ActiveGraphs = Manager->GetKnownLoadedGraphPaths().Array();
-        Snapshot.DeferredActivations = Manager->CaptureDeferredActivations();
+        Manager->CaptureDeferredQuestState(Snapshot);
         Snapshot.ObjectiveStates = Manager->CaptureObjectiveStates();
     }
 

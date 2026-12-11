@@ -197,15 +197,9 @@ void RefreshQuestNodePins(const FQuestDataBundle& Bundle, const TMap<FString, co
 UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType, bool* bAmbiguous)
 {
 	if (bAmbiguous) *bAmbiguous = false;
-	FString Verb = EdgeType;
-	FString PinName;
-	int32 Open, Close;
-	if (EdgeType.FindChar(TEXT('('), Open) && EdgeType.FindLastChar(TEXT(')'), Close) && Close > Open)
-	{
-		Verb = EdgeType.Left(Open);
-		PinName = EdgeType.Mid(Open + 1, Close - Open - 1);
-	}
-	const FName Category = FSimpleQuestEditorUtilities::PinCategoryForEdgeVerb(Verb);
+	const auto Selector = QuestEdgeVerbs::Parse(EdgeType);
+	const FString& PinName = Selector.PinName;
+	const FName Category = Selector.SourceCategory;
 	if (Category.IsNone()) return nullptr;
 
 	bool bMultiple = false;
@@ -246,43 +240,23 @@ UEdGraphPin* ResolveQuestSourcePin(UEdGraphNode* Node, const FString& EdgeType, 
 	return Match;
 }
 
-/**
- * The DESTINATION input category isn't always the source output category. Outcome outputs (QuestOutcome) route
- * into a target's activation-style input (QuestActivation) - an Exit's "Outcome" pin, or a content node's
- * "Activate". Prereq and activation and deactivation wires keep their category across the wire. Map source
- * category -> the category the destination exposes for that wire kind.
- */
-static FName ResolveDestCategory(FName SourceCategory)
-{
-	// Outcome outputs route into activation-style inputs; deactivation OUTPUTS (past-tense "QuestDeactivated")
-	// route into deactivation INPUTS (present-tense "QuestDeactivate"). Activation + prerequisite match across.
-	if (SourceCategory == TEXT("QuestOutcome"))      return TEXT("QuestActivation");
-	if (SourceCategory == TEXT("QuestDeactivated"))  return TEXT("QuestDeactivate");
-	return SourceCategory;
-}
-
 UEdGraphPin* ResolveQuestDestPin(UEdGraphNode* Node, FName SourceCategory, const FString& EdgeType)
 {
-	const FName ExplicitCategory = QuestEdgeVerbs::ExplicitTargetCategory(EdgeType);
-	if (!ExplicitCategory.IsNone())
+	const FName ExplicitCategory = QuestEdgeVerbs::Parse(EdgeType).ExplicitTarget;
+	const FName Prerequisite(TEXT("QuestPrerequisite"));
+	const FName DestCategory = ExplicitCategory.IsNone() ? QuestEdgeVerbs::DefaultTargetCategory(SourceCategory) : ExplicitCategory;
+	UEdGraphPin* CategoryMatch = nullptr;
+	for (UEdGraphPin* Pin : Node->Pins)
 	{
-		for (UEdGraphPin* Pin : Node->Pins)
-			if (Pin && Pin->Direction == EGPD_Input && Pin->PinType.PinCategory == ExplicitCategory) return Pin;
-		return nullptr;
+		if (!Pin || Pin->Direction != EGPD_Input || Pin->bOrphanedPin) continue;
+		if (Pin->PinType.PinCategory == Prerequisite && Pin->PinName.ToString().StartsWith(TEXT("Condition_")))
+		{
+			// Legacy selectors used the first free condition regardless of the source category.
+			if ((ExplicitCategory.IsNone() || ExplicitCategory == Prerequisite) && Pin->LinkedTo.IsEmpty()) return Pin;
+		}
+		else if (!CategoryMatch && Pin->PinType.PinCategory == DestCategory) CategoryMatch = Pin;
 	}
-
-	// 1. Combinator condition input - category-agnostic on the source side (a prereq input accepts outcome,
-	//    activation, or prereq outputs). First free Condition_N (order-free: no per-slot semantics).
-	for (UEdGraphPin* Pin : Node->Pins)
-		if (Pin && Pin->Direction == EGPD_Input && Pin->PinType.PinCategory == TEXT("QuestPrerequisite")
-			&& Pin->PinName.ToString().StartsWith(TEXT("Condition_")) && Pin->LinkedTo.Num() == 0)
-			return Pin;
-
-	// 2. Non-combinator: the single input matching the wire kind the source category implies.
-	const FName DestCategory = ResolveDestCategory(SourceCategory);
-	for (UEdGraphPin* Pin : Node->Pins)
-		if (Pin && Pin->Direction == EGPD_Input && Pin->PinType.PinCategory == DestCategory) return Pin;
-	return nullptr;
+	return CategoryMatch;
 }
 
 void WireQuestEdges(const FQuestDataBundle& Bundle, const TMap<FString, UEdGraphNode*>& NodeByKey,

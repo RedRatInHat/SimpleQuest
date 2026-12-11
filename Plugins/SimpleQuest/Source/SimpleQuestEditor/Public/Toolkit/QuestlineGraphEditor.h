@@ -60,6 +60,7 @@ public:
 	
 private:
 	TSharedRef<SDockTab> SpawnGraphViewportTab(const FSpawnTabArgs& Args);
+	void OnGraphViewportClosed(TSharedRef<SDockTab> Tab);
 	SGraphEditor::FGraphEditorEvents MakeGraphEvents();
 	TSharedRef<SQuestlineGraphPanel> CreateGraphEditorWidget();
 	void BindGraphCommands();
@@ -252,6 +253,7 @@ private:
 
 	void NavigateBack();
 	void NavigateForward();
+	void ShowGraph(UEdGraph* Graph);
 	TArray<FQuestlineBreadcrumb> BuildBreadcrumbs(UEdGraph* Graph) const;
 	void OnNodeDoubleClicked(UEdGraphNode* Node);
 

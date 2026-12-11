@@ -275,7 +275,10 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 {
 	auto Id = [](const FQuestDataEdge& Edge)
 	{
-		const FString Source = Edge.EntrySignalGuid.IsValid() ? Edge.EntrySignalGuid.ToString(EGuidFormats::Digits) : Edge.Type;
+		const FString Source = Edge.EntrySignalGuid.IsValid()
+			? FString::Printf(TEXT("%s@%s"), *Edge.EntrySignalGuid.ToString(EGuidFormats::Digits),
+				*QuestEdgeVerbs::Parse(Edge.Type).TargetCategory().ToString())
+			: Edge.Type;
 		return FString::Printf(TEXT("%s|%s|%s"), *Edge.From, *Source, *Edge.To);
 	};
 	TMap<FString, FQuestDataEdge> LiveById;
@@ -289,32 +292,54 @@ void CompareQuestEdges(const TArray<FQuestDataEdge>& Incoming, const TArray<FQue
 
 		// Text selectors name a pin in the incoming layout. Existing links already know the physical pin they use.
 		const UQuestlineNodeBase* Node = bIncoming && IncomingPinLayouts ? IncomingPinLayouts->FindRef(Result.From) : nullptr;
-		if (!Node) Node = NodeByGuid.FindRef(Result.From);
+		if (!Cast<UQuestlineNode_Entry>(Node)) Node = NodeByGuid.FindRef(Result.From);
 		if (!Node) return Result;
 
 		bool bAmbiguous = false;
 		const auto* Entry = Cast<UQuestlineNode_Entry>(Node);
 		if (const auto* Pin = ResolveQuestSourcePin(const_cast<UQuestlineNodeBase*>(Node), Edge.Type, &bAmbiguous))
 		{
-			FName TargetCategory = QuestEdgeVerbs::ExplicitTargetCategory(Edge.Type);
-			if (bIncoming && Pin->PinType.PinCategory == TEXT("QuestDeactivated") && TargetCategory.IsNone())
+			if (Entry && Entry->FindExposedSignal(*Pin)) Result.EntrySignalGuid = Pin->PersistentGuid;
+			const auto Selector = QuestEdgeVerbs::Parse(Edge.Type);
+			FName TargetCategory = Selector.TargetCategory();
+			const UQuestlineNodeBase* Destination = bIncoming && IncomingPinLayouts ? IncomingPinLayouts->FindRef(Result.To) : nullptr;
+			if (!Destination) Destination = NodeByGuid.FindRef(Result.To);
+			if (bIncoming && Selector.ExplicitTarget.IsNone())
 			{
-				// Released exports omitted the destination. Keep the existing wire when the default would change its meaning.
-				Result.Type = QuestEdgeType(*Pin, TEXT("QuestActivation"));
-				if (LiveById.Contains(Id(Result)))
+				// Older studio mappings addressed a combinator's conditions in order without naming a slot.
+				if (Destination && Destination->Pins.ContainsByPredicate([](const UEdGraphPin* Input)
 				{
+					return Input && Input->Direction == EGPD_Input && !Input->bOrphanedPin
+						&& Input->PinType.PinCategory == TEXT("QuestPrerequisite") && Input->PinName.ToString().StartsWith(TEXT("Condition_"));
+				}))
+				{
+					TargetCategory = TEXT("QuestPrerequisite");
+				}
+				// A legacy selector must not retarget an existing connection whose input differs from its default.
+				for (const FName Alternative : { FName(TEXT("QuestActivation")), FName(TEXT("QuestDeactivate")), FName(TEXT("QuestPrerequisite")) })
+				{
+					if (Alternative == TargetCategory) continue;
+					Result.Type = QuestEdgeType(*Pin, Alternative);
+					if (!LiveById.Contains(Id(Result))) continue;
 					if (OutRefusals)
 					{
 						OutRefusals->Add(FString::Printf(TEXT("Legacy edge '%s' from '%s' to '%s' leaves the destination unspecified. "
-							"The existing wire uses Activate. Re-export the graph or specify the destination in Source Data."),
+							"The existing wire uses a different input. Re-export the graph or specify the destination in Source Data."),
 							*Edge.Type, *Edge.From, *Edge.To));
 					}
 					return Result;
 				}
-				TargetCategory = TEXT("QuestDeactivate");
+			}
+			if (bIncoming && OutRefusals && Destination && !Selector.ExplicitTarget.IsNone()
+				&& !Destination->Pins.ContainsByPredicate([TargetCategory](const UEdGraphPin* Input)
+				{
+					return Input && Input->Direction == EGPD_Input && !Input->bOrphanedPin && Input->PinType.PinCategory == TargetCategory;
+				}))
+			{
+				OutRefusals->Add(FString::Printf(TEXT("Cannot connect '%s' from '%s' to '%s': input role '%s' is unavailable after Apply."),
+					*Edge.Type, *Edge.From, *Edge.To, *TargetCategory.ToString()));
 			}
 			Result.Type = QuestEdgeType(*Pin, TargetCategory);
-			if (Entry && Entry->FindExposedSignal(*Pin)) Result.EntrySignalGuid = Pin->PersistentGuid;
 		}
 		else if (bIncoming && OutRefusals && (bAmbiguous || Entry))
 		{
