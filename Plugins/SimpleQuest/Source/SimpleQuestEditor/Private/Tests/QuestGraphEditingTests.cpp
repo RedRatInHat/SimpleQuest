@@ -1287,13 +1287,20 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	auto* OriginalPin = PinFor(*First);
 	if (Scenario == TEXT("QualifiedPrerequisite"))
 	{
-		if (!TestTrue(TEXT("Ordinary Entry activates Target under the prerequisite for FirstSource's Solved"),
-			OriginalPin && Wire(Entry, TEXT("Entered"), Target)
-			&& Inner->GetSchema()->TryCreateConnection(OriginalPin, Target->FindPinChecked(TEXT("Prerequisites"))))) return false;
+		auto* Guarded = AddNode<UQuestlineNode_Quest>(*Inner);
+		Guarded->NodeLabel = FText::FromString(TEXT("Guarded"));
+		auto* Proof = AddNode<UQuestlineNode_Step>(*Guarded->GetInnerGraph());
+		Proof->NodeLabel = FText::FromString(TEXT("Proof"));
+		Proof->ObjectiveClass = UCountingQuestObjective::StaticClass();
+		if (!TestTrue(TEXT("The nested quest only enters after FirstSource's Solved has been recorded"),
+			OriginalPin && Wire(Entry, TEXT("Entered"), Guarded)
+			&& Inner->GetSchema()->TryCreateConnection(OriginalPin, Guarded->FindPinChecked(TEXT("Prerequisites")))
+			&& Wire(EntryOf(Guarded->GetInnerGraph()), TEXT("Entered"), Proof))) return false;
 		FQuestlineGraphCompiler Compiler;
 		if (!TestTrue(TEXT("Compile the prerequisite with two equal outcomes"), Compiler.Compile(Fixture.Graph))) return false;
-		const bool bSecondCannotSatisfy = PlaysEntryRoute(*this, *Fixture.Graph, Solved, false, false);
-		const bool bFirstSatisfies = PlaysEntryRoute(*this, *Fixture.Graph, Solved, true, true);
+		const TCHAR* GuardedStep = TEXT("Receiver.Guarded.Proof");
+		const bool bSecondCannotSatisfy = PlaysEntryRoute(*this, *Fixture.Graph, Solved, false, false, FString(), nullptr, false, GuardedStep);
+		const bool bFirstSatisfies = PlaysEntryRoute(*this, *Fixture.Graph, Solved, true, true, FString(), nullptr, false, GuardedStep);
 		return bSecondCannotSatisfy && bFirstSatisfies;
 	}
 	if (!TestTrue(TEXT("Wire only the first source's outcome to Target"), OriginalPin &&
