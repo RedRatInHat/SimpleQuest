@@ -756,6 +756,11 @@ void FQuestlineGraphEditor::OnCreateComment()
 
 void FQuestlineGraphEditor::CompileQuestlineGraph()
 {
+    CompileQuestlineGraphForEdit(false);
+}
+
+void FQuestlineGraphEditor::CompileQuestlineGraphForEdit(bool bDeferTagRenamesUntilSave)
+{
     // Aggregate state across primary + linked neighborhood.
     int32 TotalErrors = 0;
     int32 TotalWarnings = 0;
@@ -786,8 +791,10 @@ void FQuestlineGraphEditor::CompileQuestlineGraph()
 
         if (bSuccess)
         {
-            AllRenames.Append(Compiler->GetDetectedRenames());
-            ISimpleQuestEditorModule::Get().AccumulateCompiledDisplay(Graph);
+            auto& Module = ISimpleQuestEditorModule::Get();
+            Module.RecordCompiledTagRenames(*Graph, Compiler->GetDetectedRenames(),
+                bDeferTagRenamesUntilSave ? nullptr : &AllRenames);
+            if (!bDeferTagRenamesUntilSave) Module.AccumulateCompiledDisplay(Graph);
             if (!bIsPrimary) ++NeighborSuccessCount;
         }
         else if (!bIsPrimary)
@@ -920,7 +927,7 @@ void FQuestlineGraphEditor::ValidatePrereqTags()
 
 void FQuestlineGraphEditor::SaveAsset_Execute()
 {
-    CompileQuestlineGraph();
+    CompileQuestlineGraphForEdit(true);
     FAssetEditorToolkit::SaveAsset_Execute();
 }
 
