@@ -22,6 +22,7 @@
 #include "Nodes/QuestlineNode_Knot.h"
 #include "Settings/SimpleQuestSettings.h"
 #include "Toolkit/QuestlineGraphEditorCommands.h"
+#include "Toolkit/QuestGraphEditing.h"
 #include "Utilities/QuestTagComposer.h"
 #include "Engine/Blueprint.h"
 #include "Quests/QuestlineGraph.h"
@@ -306,6 +307,7 @@ void FSimpleQuestEditor::StartupModule()
 	// when we subscribe, the delegate will not fire, so we also call immediately as a fallback for that case.
 	AR.OnFilesLoaded().AddRaw(this, &FSimpleQuestEditor::RegisterTagsFromAssetRegistry);
 	AR.OnAssetRemoved().AddRaw(this, &FSimpleQuestEditor::OnAssetRemoved);
+	AssetDuplicateHandle = UQuestlineGraph::OnAuthoredGraphDuplicated.AddStatic(&FQuestGraphEditing::RemapDuplicatedAsset);
 	if (!AR.IsLoadingAssets())
 	{
 		RegisterTagsFromAssetRegistry();
@@ -679,6 +681,7 @@ void FSimpleQuestEditor::OnAssetRemoved(const FAssetData& AssetData)
 
 void FSimpleQuestEditor::ShutdownModule()
 {
+	UQuestlineGraph::OnAuthoredGraphDuplicated.Remove(AssetDuplicateHandle);
 	FEditorDelegates::MapChange.RemoveAll(this);
 
 	FQuestDataFormatRegistry::Get().Reset();

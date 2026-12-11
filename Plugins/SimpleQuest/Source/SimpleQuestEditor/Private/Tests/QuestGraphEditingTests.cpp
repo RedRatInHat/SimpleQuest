@@ -70,9 +70,7 @@
 #include "UObject/StructOnScope.h"
 #include "Quests/Quest.h"
 #include "Utilities/QuestlineGraphCompiler.h"
-
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_TestEntryOutcome, "SimpleQuest.Outcome.Entered");
-UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_TestDeactivatedOutcome, "SimpleQuest.Outcome.Deactivated");
+#include "Utilities/ScopedFixtureGameplayTags.h"
 
 namespace QuestGraphEditingTests
 {
@@ -485,9 +483,9 @@ bool FQuestGraphNativeCommands::RunTest(const FString& Parameters)
 			View.GetSelectedNodes().Contains(A) && View.GetSelectedNodes().Contains(B) && View.GetSelectedNodes().Num() == 2)) return;
 		if (!TestTrue(TEXT("Copy selected nodes"), Menu.Commands->TryExecuteAction(Generic.Copy.ToSharedRef()))) return;
 		Press(View, EKeys::V, true);
-		TestEqual(TEXT("Paste adds two nodes"), Graph->Nodes.Num(), Before + 2);
+		if (!TestEqual(TEXT("Paste adds two nodes"), Graph->Nodes.Num(), Before + 2)) return;
 		const auto Copies = View.GetSelectedNodes();
-		TestEqual(TEXT("Paste selects only new nodes"), Copies.Num(), 2);
+		if (!TestTrue(TEXT("Paste selects only the two new nodes"), Copies.Num() == 2 && !Copies.Contains(A) && !Copies.Contains(B))) return;
 		bool bInternalEdge = false;
 		for (UObject* Object : Copies)
 		{
@@ -1198,7 +1196,12 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	const bool bDeferredRoundTrip = Scenario.StartsWith(TEXT("DeferredEntry"));
 	const bool bLegacyDeferred = Scenario == TEXT("DeferredEntryLegacy");
 	const bool bDeactivated = Scenario == TEXT("DeactivatedOutput") || bLegacyDeactivation || bUnavailableDestination;
-	const FGameplayTag Solved = bEntered ? TAG_TestEntryOutcome.GetTag() : bDeactivated ? TAG_TestDeactivatedOutcome.GetTag()
+	FGameplayTag EnteredOutcome, DeactivatedOutcome;
+	const FScopedFixtureGameplayTags FixtureTags(TEXT("SimpleQuest"), TEXT("SimpleQuest"), {
+		{EnteredOutcome, TEXT("SimpleQuest.Outcome.Entered")},
+		{DeactivatedOutcome, TEXT("SimpleQuest.Outcome.Deactivated")}
+	});
+	const FGameplayTag Solved = bEntered ? EnteredOutcome : bDeactivated ? DeactivatedOutcome
 		: FGameplayTag::RequestGameplayTag(TEXT("SimpleQuest.Outcome.Solved"));
 	auto* Root = Fixture.Graph->QuestlineEdGraph.Get();
 	auto* Receiver = AddNode<UQuestlineNode_Quest>(*Root);

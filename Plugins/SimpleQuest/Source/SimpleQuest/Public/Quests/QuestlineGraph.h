@@ -320,6 +320,9 @@ public:
     TMap<FGameplayTag, FQuestRewardSet> QuestlineRewards;
 
 #if WITH_EDITOR
+    DECLARE_EVENT_OneParam(UQuestlineGraph, FOnAuthoredGraphDuplicated, UQuestlineGraph&);
+    static FOnAuthoredGraphDuplicated OnAuthoredGraphDuplicated;
+
     /**
      * "Tag=Name|Description|DisplayDataPath" records for the questline-self identity plus every compiled node carrying
      * a display payload, sorted by tag. Name/Description use the loc-preserving, quote-wrapped FText export form so they

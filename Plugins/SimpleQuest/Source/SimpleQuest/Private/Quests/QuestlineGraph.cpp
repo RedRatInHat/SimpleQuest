@@ -14,6 +14,9 @@
 #include "SimpleQuestLog.h"
 #endif
 
+#if WITH_EDITOR
+UQuestlineGraph::FOnAuthoredGraphDuplicated UQuestlineGraph::OnAuthoredGraphDuplicated;
+#endif
 
 void UQuestlineGraph::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
@@ -222,6 +225,9 @@ void UQuestlineGraph::PostDuplicate(bool bDuplicateForPIE)
 	// Transient keeps this out of the SAVE, not out of a DUPLICATE - only DuplicateTransient would do that. It comes
 	// across pointing at whichever nodes the copy remapped to, which a fresh compile has to repopulate regardless.
 	CompiledEditorNodes.Reset();
+#endif
+#if WITH_EDITOR
+	OnAuthoredGraphDuplicated.Broadcast(*this);
 #endif
 
 	if (bHadCompiledModel)
