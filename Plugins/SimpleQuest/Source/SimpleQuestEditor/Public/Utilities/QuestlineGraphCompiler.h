@@ -218,7 +218,8 @@ private:
 
 	TMap<FName, FGraphExitRoutes> GraphExitRoutes;
 	TMap<UQuest*, FName> LinkedAssetIdentities;
-	TArray<FNamedGraphResolution>* UnregisteredGraphResolutions = nullptr;
+	TMap<FName, FSoftObjectPath> CompileIdentityOwners;
+	bool ValidateIdentityOwner(const UQuestlineGraph& Source, const FString& Prefix, const UEdGraphNode* Placement = nullptr);
 
 	TArray<FNamedGraphResolution> ResolveCompilePin(
 		UEdGraphPin* Pin, const FString& TagPrefix,
@@ -227,7 +228,7 @@ private:
 		TArray<FName>& OutTags, TArray<FQuestBoundaryCompletion>& OutBoundaries,
 		TMap<FName, TArray<TWeakObjectPtr<const UEdGraphNode>>>* OutVisitedExits,
 		TArray<FName>& OutDeactivations);
-	void MaterializeGraphIdentities(UQuestlineGraph& Pending);
+	bool MaterializeGraphIdentities(UQuestlineGraph& Pending);
 
 	/**
 	 * Per-compile accumulators for ActivationGroup signal-side dependencies. Populated during CompileNode-
@@ -292,6 +293,7 @@ private:
 	 * SourceFilter on entry destinations so runtime routing can discriminate per-source. Returns NAME_None when the source
 	 * cannot be located (unresolvable asset, missing node, etc.) - caller emits a warning and skips the spec.
 	 */
+	TMap<const UQuestlineGraph*, FString> ActivePlacementPrefixes;
 	FName ResolveSourceFilterTag(const FIncomingSignalPinSpec& Spec, const UQuestlineGraph* ChildAsset) const;
 
 	/**

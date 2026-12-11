@@ -148,6 +148,7 @@ void UQuestlineNode_Entry::PostLoad()
 
 FGuid UQuestlineNode_Entry::GetSignalPinGuid(const FIncomingSignalPinSpec& Spec)
 {
+	if (!Spec.ParentAsset.IsNull() && Spec.PersistentPinGuid.IsValid()) return Spec.PersistentPinGuid;
 	const FString Key = FString::Printf(TEXT("%s|%s|%s"),
 		*Spec.ParentAsset.ToString().ToLower(), *Spec.SourceNodeGuid.ToString(EGuidFormats::Digits),
 		*Spec.Outcome.GetTagName().ToString().ToLower());
@@ -156,22 +157,30 @@ FGuid UQuestlineNode_Entry::GetSignalPinGuid(const FIncomingSignalPinSpec& Spec)
 
 void UQuestlineNode_Entry::RefreshOutcomePins()
 {
-	TMap<FGuid, FName> Desired;
-	TSet<FName> ActiveNames;
-	for (const FIncomingSignalPinSpec& Spec : IncomingSignals)
-	{
-		if (!Spec.bExposed || !Spec.SourceNodeGuid.IsValid()) continue;
-		const FName Name = BuildDisambiguatedPinName(Spec, IncomingSignals);
-		Desired.Add(GetSignalPinGuid(Spec), Name);
-		ActiveNames.Add(Name);
-	}
-
 	bool bChanged = false;
 	auto ModifyPins = [&]
 	{
 		if (!bChanged) Modify(false);
 		bChanged = true;
 	};
+
+	TMap<FGuid, FName> Desired;
+	TSet<FName> ActiveNames;
+	for (FIncomingSignalPinSpec& Spec : IncomingSignals)
+	{
+		if (!Spec.SourceNodeGuid.IsValid()) continue;
+		const FGuid Guid = GetSignalPinGuid(Spec);
+		if (!Spec.ParentAsset.IsNull() && !Spec.PersistentPinGuid.IsValid())
+		{
+			ModifyPins();
+			Spec.PersistentPinGuid = Guid;
+		}
+		if (!Spec.bExposed) continue;
+		const FName Name = BuildDisambiguatedPinName(Spec, IncomingSignals);
+		Desired.Add(Guid, Name);
+		ActiveNames.Add(Name);
+	}
+
 	TArray<UEdGraphPin*> Active;
 	TArray<UEdGraphPin*> Orphans;
 	const auto PreviousPins = Pins;
@@ -358,10 +367,15 @@ void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& Propert
 	if (PropertyChangedEvent.GetPropertyName() == GET_MEMBER_NAME_CHECKED(UQuestlineNode_Entry, bShowDeactivationPins))
 	{
 		Modify();
+		UEdGraphPin** Deactivation = Pins.FindByPredicate([](const UEdGraphPin* Pin)
+		{
+			return Pin && Pin->Direction == EGPD_Output && Pin->PinType.PinCategory == TEXT("QuestDeactivated");
+		});
+		UEdGraphPin* DeactivationPin = Deactivation ? *Deactivation : nullptr;
 
 		if (bShowDeactivationPins)
 		{
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivated")))
+			if (UEdGraphPin* Pin = DeactivationPin)
 			{
 				Pin->bOrphanedPin = false;
 			}
@@ -372,7 +386,7 @@ void UQuestlineNode_Entry::PostEditChangeProperty(FPropertyChangedEvent& Propert
 		}
 		else
 		{
-			if (UEdGraphPin* Pin = FindPin(TEXT("Deactivated")))
+			if (UEdGraphPin* Pin = DeactivationPin)
 			{
 				if (Pin->LinkedTo.Num() > 0)
 				{
