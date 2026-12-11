@@ -1176,7 +1176,7 @@ void FQuestEntryKeepsSourceWire::GetTests(TArray<FString>& Names, TArray<FString
 		TEXT("EnteredRoundTrip"), TEXT("LinkedPlacements"), TEXT("LinkedPlacementsThroughForward"),
 		TEXT("DeactivatedOutput"), TEXT("DeactivatedLegacyJson"), TEXT("DeactivatedLegacyTsv"), TEXT("ExternalSourceMoved"),
 		TEXT("OutcomeToDeactivateJson"), TEXT("OutcomeToDeactivateTsv"), TEXT("UnavailableWireDestination"),
-		TEXT("DeferredEntryRoundTrip"), TEXT("DeferredEntryLegacy") };
+		TEXT("DeferredEntryRoundTrip"), TEXT("DeferredEntryLegacy"), TEXT("QualifiedPrerequisite") };
 }
 
 bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
@@ -1285,6 +1285,17 @@ bool FQuestEntryKeepsSourceWire::RunTest(const FString& Scenario)
 	};
 	auto* TargetInput = Target->FindPinChecked(TEXT("Activate"));
 	auto* OriginalPin = PinFor(*First);
+	if (Scenario == TEXT("QualifiedPrerequisite"))
+	{
+		if (!TestTrue(TEXT("Ordinary Entry activates Target under the prerequisite for FirstSource's Solved"),
+			OriginalPin && Wire(Entry, TEXT("Entered"), Target)
+			&& Inner->GetSchema()->TryCreateConnection(OriginalPin, Target->FindPinChecked(TEXT("Prerequisites"))))) return false;
+		FQuestlineGraphCompiler Compiler;
+		if (!TestTrue(TEXT("Compile the prerequisite with two equal outcomes"), Compiler.Compile(Fixture.Graph))) return false;
+		const bool bSecondCannotSatisfy = PlaysEntryRoute(*this, *Fixture.Graph, Solved, false, false);
+		const bool bFirstSatisfies = PlaysEntryRoute(*this, *Fixture.Graph, Solved, true, true);
+		return bSecondCannotSatisfy && bFirstSatisfies;
+	}
 	if (!TestTrue(TEXT("Wire only the first source's outcome to Target"), OriginalPin &&
 		Inner->GetSchema()->TryCreateConnection(OriginalPin, TargetInput))) return false;
 	const FGuid Original = OriginalPin->PinId;
