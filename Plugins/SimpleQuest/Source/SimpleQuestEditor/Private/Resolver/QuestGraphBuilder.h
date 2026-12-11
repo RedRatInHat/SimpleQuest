@@ -23,6 +23,9 @@ struct FQuestDataRow;
 UEdGraphNode* SpawnQuestNodeFromRow(UEdGraph* TargetGraph, const FQuestDataRow& Row, const FQuestDataBundle& Bundle,
 									TMap<FString, UEdGraphNode*>& NodeByKey, TSet<FString>& Consumed, TArray<FString>& Warnings);
 
+/** Clear the schema defaults in a newly created graph before importing its authored contents. */
+void ClearQuestGraphDefaults(UEdGraph* Graph);
+
 /**
  * Populate one graph level from every row whose "graph" cell names it, recursing into container inner graphs. Clears the
  * level's default nodes first, so the level is built entirely from rows including the exported Entry - otherwise the

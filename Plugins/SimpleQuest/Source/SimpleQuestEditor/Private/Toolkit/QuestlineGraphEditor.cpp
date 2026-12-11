@@ -1449,6 +1449,7 @@ bool FQuestlineGraphEditor::IsPlanProvenanceStale() const
 
 void FQuestlineGraphEditor::ApplyImportPlan()
 {
+    if (!CanApplyImportPlan()) return;
     if (!QuestlineGraph) { return; }
     const FQuestPlanRecord* Record = FQuestPlanBroker::Get().Find(QuestlineGraph->GetPathName());
     if (!Record || !Record->Provenance.IsValid()) { return; }
@@ -1682,6 +1683,8 @@ bool FQuestlineGraphEditor::CanApplyImportPlan() const
     const FQuestPlanRecord* Record = FQuestPlanBroker::Get().Find(QuestlineGraph->GetPathName());
     return Record
         && Record->Provenance.IsValid()
+        && (Record->Plan.Direction != EQuestPlanDirection::IntoGraph ||
+            (GetOpenMethod() == EAssetOpenMethod::Edit && QuestlineGraph->QuestlineEdGraph && QuestlineGraph->QuestlineEdGraph->bEditable))
         && Record->Plan.Refusals.IsEmpty()
         && Record->Plan.AmbiguousKeys.IsEmpty()
         && !Record->Plan.IsNoOp();

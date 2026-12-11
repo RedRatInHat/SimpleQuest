@@ -200,6 +200,70 @@ static UEdGraphPin* ResolvePlannedOutput(UEdGraphNode* Node, const FQuestDataEdg
 	return Match ? *Match : nullptr;
 }
 
+static const UEdGraph* FindReadOnlyQuestLevel(const UEdGraph* Level)
+{
+	while (Level)
+	{
+		if (!Level->bEditable) return Level;
+		const auto* Container = Cast<UQuestlineNode_Quest>(Level->GetOuter());
+		Level = Container ? Container->GetGraph() : nullptr;
+	}
+	return nullptr;
+}
+
+static const UEdGraph* FindReadOnlyQuestContents(const UEdGraph* Level)
+{
+	if (!Level || !Level->bEditable) return Level;
+	for (const UEdGraphNode* Node : Level->Nodes)
+	{
+		if (const auto* Container = Cast<UQuestlineNode_Quest>(Node))
+		{
+			if (const UEdGraph* ReadOnly = FindReadOnlyQuestContents(Container->GetInnerGraph())) return ReadOnly;
+		}
+	}
+	return nullptr;
+}
+
+static const UEdGraph* FindReadOnlyApplyTarget(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan,
+	const TMap<FString, UEdGraphNode*>& NodeByKey, const FQuestApplyOptions& Options)
+{
+	if (const UEdGraph* Root = FindReadOnlyQuestLevel(Target.QuestlineEdGraph)) return Root;
+
+	for (const FQuestNodePlanEntry& Entry : Plan.Entries)
+	{
+		const bool bDelete = Entry.Action == EQuestNodePlanAction::Orphan && Options.bDeleteOrphanedNodes;
+		if (Entry.Action == EQuestNodePlanAction::Create || Entry.bMoved)
+		{
+			if (const UEdGraph* ReadOnly = FindReadOnlyQuestLevel(ResolveLevelGraph(Target, Entry.GraphCell, NodeByKey)))
+				return ReadOnly;
+		}
+		if (!bDelete && !Entry.bMoved && Entry.Changes.IsEmpty()) continue;
+		const UEdGraphNode* Node = NodeByKey.FindRef(Entry.Guid);
+		if (!Node) continue;
+		if (const UEdGraph* ReadOnly = FindReadOnlyQuestLevel(Node->GetGraph())) return ReadOnly;
+		if (bDelete || Entry.bMoved)
+		{
+			if (const auto* Container = Cast<UQuestlineNode_Quest>(Node))
+			{
+				if (const UEdGraph* ReadOnly = FindReadOnlyQuestContents(Container->GetInnerGraph())) return ReadOnly;
+			}
+		}
+	}
+
+	for (const auto* Edges : { &Plan.AddedEdges, &Plan.RemovedEdges })
+	{
+		for (const FQuestDataEdge& Edge : *Edges)
+		{
+			for (const auto* Key : { &Edge.From, &Edge.To })
+			{
+				const UEdGraphNode* Node = NodeByKey.FindRef(*Key);
+				if (const UEdGraph* ReadOnly = FindReadOnlyQuestLevel(Node ? Node->GetGraph() : nullptr)) return ReadOnly;
+			}
+		}
+	}
+	return nullptr;
+}
+
 void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, const FQuestDataBundle& Bundle, const TMap<FString, const FQuestDataRow*>& NodeRowsByKey, FQuestApplyResult& OutResult, const FQuestApplyOptions& Options)
 {
 	// A plan carrying refusals or contested keys is untrustworthy in ANY part - those say the planner could not describe
@@ -209,11 +273,6 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 		OutResult.bRefused = true;
 		return;
 	}
-
-	// Record the questline for undo WITHOUT dirtying: at this point we do not yet know whether anything will change, and
-	// UObject::Modify marks the package dirty by default. The caller dirties once, at the end, only if something did.
-	// Every other Modify in this function sits inside a branch that is about to write, so those dirty correctly.
-	Target.Modify(false);
 
 	// Existing nodes, addressed the way rows address them AND by GUID, since a source may use either spelling.
 	TMap<FString, FString> SourceKeyByGuid;
@@ -226,6 +285,15 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 		NodeByKey.Add(QuestNodeIdentityKey(Pair.Key, SourceKeyByGuid), Node);
 		NodeByKey.Add(Pair.Key, Node);
 	}
+	if (const UEdGraph* ReadOnly = FindReadOnlyApplyTarget(Target, Plan, NodeByKey, Options))
+	{
+		OutResult.bRefused = true;
+		OutResult.Skipped.Add(FString::Printf(TEXT("Graph '%s' is read-only. No changes were applied."), *ReadOnly->GetPathName()));
+		return;
+	}
+
+	// Record the questline for undo. The actual edits below mark it dirty.
+	Target.Modify(false);
 
 	// Shared by the create and move passes, consumed by the single pin-refresh below. Declared out here because a move
 	// can land in a container a create just made, and both have to reach the same refresh.
@@ -235,9 +303,13 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 	// CREATE before anything else: a container has to exist before nodes inside it, and wiring will reference new nodes.
 	{
 		TArray<const FQuestNodePlanEntry*> Pending;
+		TSet<FString> LevelsWithAuthoredEntry;
 		for (const FQuestNodePlanEntry& Entry : Plan.Entries)
 		{
 			if (Entry.Action == EQuestNodePlanAction::Create) { Pending.Add(&Entry); }
+			if (Entry.Action != EQuestNodePlanAction::Create && !Entry.bMoved) continue;
+			const UClass* Class = ResolveQuestBundleClass(Entry.ClassName);
+			if (Class && Class->IsChildOf<UQuestlineNode_Entry>()) LevelsWithAuthoredEntry.Add(Entry.GraphCell);
 		}
 
 		TSet<FString> Consumed;
@@ -266,6 +338,10 @@ void ApplyQuestPlan(UQuestlineGraph& Target, const FQuestInPlacePlan& Plan, cons
 					Level->Modify();
 					if (UEdGraphNode* Node = SpawnQuestNodeFromRow(Level, **Row, Bundle, NodeByKey, Consumed, SpawnWarnings))
 					{
+						if (auto* Container = Cast<UQuestlineNode_Quest>(Node); Container && LevelsWithAuthoredEntry.Contains(Entry.Key))
+						{
+							ClearQuestGraphDefaults(Container->GetInnerGraph());
+						}
 						PinRefreshTargets.Add(Entry.Key, Node);
 						// The container this landed in advertises outcome pins derived from its inner Exits, so it needs
 						// refreshing too - otherwise an edge out of the container cannot resolve a pin that should exist.

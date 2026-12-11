@@ -138,6 +138,7 @@ bool QuestImport_RunInPlaceFromBundle(UQuestlineGraph& Target,
 	if (bDeleteOrphans) { Options.bDeleteOrphanedNodes = true; }
 
 	ApplyQuestPlan(Target, Out.Plan, Bundle, NodeRowsByKey, Out.ApplyResult, Options);
+	if (Out.ApplyResult.bRefused) Out.Plan.Refusals.Append(Out.ApplyResult.Skipped);
 
 	// An apply that changed the graph leaves the COMPILED model describing the graph as it was. Everything downstream
 	// reads that model - the runtime, the state subsystem, the tag registry - so the asset would be quietly

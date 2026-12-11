@@ -73,7 +73,7 @@ UEdGraphNode* SpawnQuestNodeFromRow(UEdGraph* TargetGraph, const FQuestDataRow& 
  * retains it; the graph's Entry is always re-found by class (verified: CreateInnerGraph holds no ref, callers scan
  * Graph->Nodes for the Entry type). Schema + (for inner graphs) the change subscription are unaffected.
  */
-static void ClearDefaultNodes(UEdGraph* Graph)
+void ClearQuestGraphDefaults(UEdGraph* Graph)
 {
 	if (!Graph) return;
 	TArray<UEdGraphNode*> ToRemove = Graph->Nodes;   // copy - RemoveNode mutates the array
@@ -87,7 +87,7 @@ void ImportQuestGraphLevel(UEdGraph* TargetGraph, const FString& GraphCell, cons
 					  const TMap<FString, const FQuestDataRow*>& NodeRowsByKey,
 					  TMap<FString, UEdGraphNode*>& NodeByKey, TSet<FString>& Consumed, TArray<FString>& Warnings)
 {
-	ClearDefaultNodes(TargetGraph);   // populate entirely from rows (incl. the exported Entry) - no double-Entry
+	ClearQuestGraphDefaults(TargetGraph);   // populate entirely from rows (incl. the exported Entry) - no double-Entry
 
 	for (const auto& Pair : NodeRowsByKey)
 	{
