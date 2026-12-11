@@ -522,6 +522,43 @@ FQuestlineGraphCompiler::~FQuestlineGraphCompiler() = default;
 // Entry point
 // -------------------------------------------------------------------------------------------------
 
+FSoftObjectPath FQuestlineGraphCompiler::FindLegacyPlacementSource(const UQuestlineGraph& Parent, const UQuestNodeBase& Placement)
+{
+	const FGuid AuthoredGuid = Placement.GetAuthoredNodeGuid();
+	const FGuid PlacementGuid = Placement.GetQuestGuid();
+	if (!AuthoredGuid.IsValid() || !PlacementGuid.IsValid()) return {};
+
+	TSet<const UQuestlineGraph*> ActiveAssets{&Parent};
+	TFunction<FSoftObjectPath(const UEdGraph*, const FGuid&)> Visit;
+	Visit = [&](const UEdGraph* Graph, const FGuid& OuterChain) -> FSoftObjectPath
+	{
+		if (!Graph) return {};
+		for (const UEdGraphNode* Node : Graph->Nodes)
+		{
+			if (const auto* Inline = Cast<UQuestlineNode_Quest>(Node))
+			{
+				const auto Found = Visit(Inline->GetInnerGraph(), OuterChain);
+				if (!Found.IsNull()) return Found;
+			}
+			if (const auto* Linked = Cast<UQuestlineNode_LinkedQuestline>(Node))
+			{
+				const FGuid LinkedChain = CombineGuids(OuterChain, Linked->QuestGuid);
+				if (Linked->QuestGuid == AuthoredGuid && LinkedChain == PlacementGuid)
+					return Linked->LinkedGraph.ToSoftObjectPath();
+
+				const UQuestlineGraph* Child = Linked->LinkedGraph.LoadSynchronous();
+				if (!Child || Child->GetOutermost()->IsDirty() || ActiveAssets.Contains(Child)) continue;
+				ActiveAssets.Add(Child);
+				const auto Found = Visit(Child->QuestlineEdGraph, LinkedChain);
+				ActiveAssets.Remove(Child);
+				if (!Found.IsNull()) return Found;
+			}
+		}
+		return {};
+	};
+	return Visit(Parent.QuestlineEdGraph, FGuid());
+}
+
 bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Source, const FString& Prefix,
 	const UEdGraphNode* Placement)
 {
@@ -584,13 +621,19 @@ bool FQuestlineGraphCompiler::ValidateIdentityOwner(const UQuestlineGraph& Sourc
 			const FSoftObjectPath OwnerPath(Value);
 			return OwnerPath != SourcePath && OwnerPath.ResolveObject() != &Source;
 		}
-		// Older assets lack the source path. A known publisher can retain the identity; the
-		// parent alone cannot prove that a replacement source owns its saved placement.
+		// Older assets kept contextual placement IDs but omitted the source path. Find the exact
+		// compiled placement's authored link in the saved parent if the child never published alone.
 		if (bOwnPublishedID) return false;
 		Asset.GetTagValueRef<FString>(TEXT("CompiledPlacementIdentities")).ParseIntoArray(Placements, TEXT("|"));
 		return Placements.ContainsByPredicate([&](const FString& Pair)
 		{
-			return Pair.Split(TEXT("="), &Key, &Value) && FName(Value) == Identity;
+			if (!Pair.Split(TEXT("="), &Key, &Value) || FName(Value) != Identity) return false;
+			const auto* Parent = Cast<UQuestlineGraph>(Asset.GetAsset());
+			if (!Parent || Parent->GetOutermost()->IsDirty()) return true;
+			const UQuestNodeBase* CompiledPlacement = Parent->GetCompiledNodes().FindRef(FName(Key));
+			if (!CompiledPlacement) return true;
+			const FSoftObjectPath OwnerPath = FindLegacyPlacementSource(*Parent, *CompiledPlacement);
+			return OwnerPath != SourcePath && OwnerPath.ResolveObject() != &Source;
 		});
 	};
 
@@ -767,7 +810,6 @@ bool FQuestlineGraphCompiler::Compile(UQuestlineGraph* InGraph)
 	AllCompiledNodes.Reset();
 	AllCompiledEditorNodes.Reset();
 	AllCompiledQuestTags.Reset();
-	UtilityNodeKeyMap.Empty();
 	CompiledAliasFNamesByContextualTag.Empty();
 	GraphExitRoutes.Reset();
 	LinkedAssetIdentities.Reset();
@@ -1107,16 +1149,13 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 	// ---- Collect activation group metadata for parallel-path analysis ----
 	CollectActivationGroupMetadata(Graph, TagPrefix);
 
-	// ---- Pass 2b: Forward output wiring for utility-keyed nodes that live in THIS graph ----
-	// UtilityNodeKeyMap is a compiler-wide map accumulated across recursion; iterating it unconditionally would
-	// rewrite nested utility nodes with the outer graph's TagPrefix each time recursion unwinds. Scope the loop
-	// to this graph's nodes so each utility node's forward wiring is resolved against the prefix it was born with.
+	// ---- Pass 2b: Forward output wiring for utility nodes in this graph placement ----
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
-		const FName* UtilKey = UtilityNodeKeyMap.Find(Node);
-		if (!UtilKey) continue;
+		const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix);
+		if (UtilKey.IsNone()) continue;
 
-		UQuestNodeBase* Inst = AllCompiledNodes.FindRef(*UtilKey);
+		UQuestNodeBase* Inst = AllCompiledNodes.FindRef(UtilKey);
 		if (!Inst) continue;
 
 		Inst->NextNodesOnForward.Empty();
@@ -1146,7 +1185,7 @@ TArray<FName> FQuestlineGraphCompiler::CompileGraph(
 			for (const FQuestBoundaryCompletion& BC : ForwardBoundaries) Inst->BoundaryCompletionsOnForward.AddUnique(BC);
 			if (!ForwardResolutions.IsEmpty())
 			{
-				GraphExitRoutes.FindOrAdd(*UtilKey).Forward = MoveTemp(ForwardResolutions);
+				GraphExitRoutes.FindOrAdd(UtilKey).Forward = MoveTemp(ForwardResolutions);
 			}
 		}
 	}
@@ -1600,8 +1639,7 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
     	Inst->GroupTag = Setter->GroupTag;
     	Inst->AuthoredNodeGuid = Setter->QuestGuid;
 
-        const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
-        UtilityNodeKeyMap.Add(Node, UtilKey);
+        const FName UtilKey = MakeUtilityKey(*Node, TagPrefix);
         AllCompiledNodes.Add(UtilKey, Inst);
         AllCompiledEditorNodes.Add(UtilKey, Node);
 
@@ -1629,8 +1667,7 @@ void FQuestlineGraphCompiler::CompileGroupSetters(UEdGraph* Graph, const FString
     	Inst->GroupTag = Getter->GroupTag;
     	Inst->AuthoredNodeGuid = Getter->QuestGuid;
 
-    	const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
-    	UtilityNodeKeyMap.Add(Node, UtilKey);
+		const FName UtilKey = MakeUtilityKey(*Node, TagPrefix);
     	AllCompiledNodes.Add(UtilKey, Inst);
     	AllCompiledEditorNodes.Add(UtilKey, Node);
 
@@ -1808,9 +1845,8 @@ void FQuestlineGraphCompiler::CompileUtilityNodes(
             }
         }
 
-        const FName UtilKey = FName(*FString::Printf(TEXT("Util_%s__%s"), *Node->NodeGuid.ToString(), *TagPrefix));
+        const FName UtilKey = MakeUtilityKey(*Node, TagPrefix);
         OutUtilityEdNodes.Add(UtilEdNode);
-        UtilityNodeKeyMap.Add(Node, UtilKey);
         AllCompiledNodes.Add(UtilKey, Instance);
         AllCompiledEditorNodes.Add(UtilKey, Node);
     }
@@ -2366,9 +2402,9 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
         }
         
         // Utility node: return its GUID-based key so the caller can route into NextNodesOnForward
-        else if (const FName* UtilKey = UtilityNodeKeyMap.Find(Node))
+        else if (const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix); !UtilKey.IsNone())
         {
-            OutTags.AddUnique(*UtilKey);
+            OutTags.AddUnique(UtilKey);
         }
     }
 }
@@ -2381,6 +2417,18 @@ void FQuestlineGraphCompiler::ResolvePinToTags(
 FString FQuestlineGraphCompiler::SanitizeTagSegment(const FString& InLabel) const
 {
     return FSimpleQuestEditorUtilities::SanitizeQuestlineTagSegment(InLabel);
+}
+
+FName FQuestlineGraphCompiler::MakeUtilityKey(const UEdGraphNode& Node, const FString& TagPrefix, EFindName FindType)
+{
+	return FName(*FString::Printf(TEXT("Util_%s__%s"), *Node.NodeGuid.ToString(), *TagPrefix), FindType);
+}
+
+FName FQuestlineGraphCompiler::FindCompiledUtilityKey(const UEdGraphNode& Node, const FString& TagPrefix) const
+{
+	// Linked placements share the authored node. Use the same placement prefix as registration.
+	const FName Key = MakeUtilityKey(Node, TagPrefix, FNAME_Find);
+	return AllCompiledEditorNodes.FindRef(Key) == &Node ? Key : NAME_None;
 }
 
 FName FQuestlineGraphCompiler::MakeNodeTagName(const FString& TagPrefix, const FString& SanitizedLabel) const
@@ -2956,9 +3004,9 @@ void FQuestlineGraphCompiler::ResolveDeactivatedPinToTags(
         }
 
         // Utility node: can only receive Activate, so always goes to OutActivateTags
-        if (const FName* UtilKey = UtilityNodeKeyMap.Find(Node))
+        if (const FName UtilKey = FindCompiledUtilityKey(*Node, TagPrefix); !UtilKey.IsNone())
         {
-            OutActivateTags.AddUnique(*UtilKey);
+            OutActivateTags.AddUnique(UtilKey);
         }
     }
 }

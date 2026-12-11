@@ -23,6 +23,7 @@
 #include "Nodes/QuestlineNode_LinkedQuestline.h"
 #include "Nodes/QuestlineNode_Quest.h"
 #include "Nodes/Utility/QuestlineNode_AddFact.h"
+#include "PackageTools.h"
 #include "Quests/QuestNodeBase.h"
 #include "Quests/Types/QuestResolutionRecord.h"
 #include "Rewards/XPReward.h"
@@ -757,6 +758,156 @@ bool FQuestSavedPlacementOwnsID::RunTest(const FString&)
 	TestFalse(TEXT("Another asset cannot steal the ID of the saved placement"), Compiler.Compile(Applicant.Graph));
 	if (!TestTrue(TEXT("Republish and save the parent"), SaveThroughEditor(*Editors, *Parent.Graph))) return false;
 	TestTrue(TEXT("The retired ID is usable after its last placement is saved"), Compiler.Compile(Applicant.Graph));
+	return true;
+}
+
+// REQ-NARRATIVE-AUTHORING. A released parent could record a placement before its child ever compiled on its own.
+IMPLEMENT_COMPLEX_AUTOMATION_TEST(FQuestLegacyPlacementOwner, "SimpleQuest.Compile.LegacyPlacementOwner",
+	QuestCompilePublicationTests::Flags)
+void FQuestLegacyPlacementOwner::GetTests(TArray<FString>& Names, TArray<FString>& Commands) const
+{
+	Names = Commands = {TEXT("LoadedParent"), TEXT("ChildWithParentOnDisk")};
+}
+
+bool FQuestLegacyPlacementOwner::RunTest(const FString& Scenario)
+{
+	using namespace QuestCompilePublicationTests;
+	const FString Dir = TEXT("/Game/SimpleQuestAutomation/") + UniqueName() + TEXT("/");
+	QuestTestFixtures::FCompileFixture Child(*(Dir + TEXT("Child")));
+	QuestTestFixtures::FCompileFixture Parent(*(Dir + TEXT("Parent")));
+	QuestTestFixtures::FCompileFixture Applicant(*(Dir + TEXT("Applicant")));
+	const FString ChildID = UniqueName();
+	Child.Graph->SetQuestlineID(ChildID);
+	TArray<UQuestlineNode_Step*> ChildSteps;
+	Child.Graph->QuestlineEdGraph->GetNodesOfClass(ChildSteps);
+	for (auto* Step : ChildSteps) Step->DisplayData = nullptr;
+	Parent.Graph->SetQuestlineID(UniqueName());
+	Applicant.Graph->SetQuestlineID(UniqueName());
+	auto* Placement = AddNode<UQuestlineNode_LinkedQuestline>(*Parent.Graph->QuestlineEdGraph);
+	Placement->NodeLabel = FText::FromString(TEXT("Placement"));
+	Placement->LinkedGraph = Child.Graph;
+	Placement->RebuildOutcomePinsFromLinkedGraph();
+	if (!TestTrue(TEXT("The parent places the child and the child has a reachable objective"),
+		StartFirst(*Child.Graph) && Wire(EntryOf(*Parent.Graph->QuestlineEdGraph), TEXT("Entered"), Placement, TEXT("Activate"))))
+		return false;
+
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Compile only the parent"), Compiler.Compile(Parent.Graph) && !Child.Graph->HasPublishedIdentity())) return false;
+	const auto* Owners = FindFProperty<FMapProperty>(UQuestlineGraph::StaticClass(), TEXT("CompiledPlacementOwners"));
+	if (!TestNotNull(TEXT("The property that did not exist in the released parent"), Owners)) return false;
+	FScriptMapHelper(Owners, Owners->ContainerPtrToValuePtr<void>(Parent.Graph)).EmptyValues();
+
+	const FString Filename = FPackageName::LongPackageNameToFilename(Parent.Package->GetName(), FPackageName::GetAssetPackageExtension());
+	IFileManager::Get().MakeDirectory(*FPaths::GetPath(Filename), true);
+	FAssetRegistryModule::AssetCreated(Child.Graph);
+	FAssetRegistryModule::AssetCreated(Parent.Graph);
+	const FString ParentPackageName = Parent.Package->GetName();
+	ON_SCOPE_EXIT
+	{
+		FAssetRegistryModule::AssetDeleted(Child.Graph);
+		if (UPackage* LoadedPackage = FindPackage(nullptr, *ParentPackageName))
+		{
+			ResetLoaders(LoadedPackage);
+			FAssetRegistryModule::PackageDeleted(LoadedPackage);
+		}
+		ISimpleQuestEditorModule::Get().RegisterCompiledTags(ParentPackageName, {});
+		IFileManager::Get().Delete(*Filename);
+		IFileManager::Get().DeleteDirectory(*FPaths::GetPath(Filename));
+	};
+	FSavePackageArgs Args;
+	Args.SaveFlags = SAVE_NoError;
+	if (!TestTrue(TEXT("Save a parent with the released placement metadata"), UPackage::SavePackage(Parent.Package, Parent.Graph, *Filename, Args)))
+		return false;
+	Parent.Package->SetDirtyFlag(false);
+	auto& Registry = FAssetRegistryModule::GetRegistry();
+	const FSoftObjectPath ParentPath(Parent.Graph);
+	Registry.ScanFilesSynchronous({FPaths::ConvertRelativePathToFull(Filename)}, true);
+	const auto OnDisk = Registry.GetAssetByObjectPath(ParentPath, true);
+	if (!TestTrue(TEXT("The on-disk record names the placement and ID without a recorded owner"),
+		OnDisk.IsValid() && OnDisk.GetTagValueRef<FString>(TEXT("CompiledPlacementIdentities")).Contains(ChildID)
+		&& OnDisk.GetTagValueRef<FString>(TEXT("CompiledPlacementOwners")).IsEmpty())) return false;
+
+	AddExpectedError(TEXT("is already used"), EAutomationExpectedErrorFlags::Contains, 0);
+	if (Scenario == TEXT("ChildWithParentOnDisk"))
+	{
+		const TStrongObjectPtr<UQuestlineGraph> LiveChild(Child.Graph);
+		const TStrongObjectPtr<UQuestlineGraph> LiveApplicant(Applicant.Graph);
+		const TArray<UPackage*> Packages{Parent.Package};
+		UPackageTools::FUnloadPackageParams Unload(Packages);
+		Unload.bResetTransBuffer = false;
+		Parent.Graph = nullptr;
+		Parent.Package = nullptr;
+		if (!TestTrue(TEXT("The old parent now exists only on disk"),
+			UPackageTools::UnloadPackages(Unload) && FindPackage(nullptr, *ParentPackageName) == nullptr)) return false;
+		TestTrue(TEXT("The child can publish with the old parent unloaded"), Compiler.Compile(Child.Graph));
+		Parent.Graph = Cast<UQuestlineGraph>(ParentPath.ResolveObject());
+		Parent.Package = Parent.Graph ? Parent.Graph->GetOutermost() : nullptr;
+	}
+	else
+	{
+		TestTrue(TEXT("The old parent can compile before the child has its own publication"), Compiler.Compile(Parent.Graph));
+	}
+
+	Applicant.Graph->SetQuestlineID(ChildID);
+	return TestFalse(TEXT("A different asset cannot take the saved placement's ID"), Compiler.Compile(Applicant.Graph));
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FQuestLinkedEntryDeactivation, "SimpleQuest.Compile.LinkedEntryDeactivation",
+	QuestCompilePublicationTests::Flags)
+bool FQuestLinkedEntryDeactivation::RunTest(const FString&)
+{
+	using namespace QuestCompilePublicationTests;
+	QuestTestFixtures::FCompileFixture Child(*(TEXT("/Temp/") + UniqueName()));
+	QuestTestFixtures::FCompileFixture Parent(*(TEXT("/Temp/") + UniqueName()));
+	Child.Graph->SetQuestlineID(UniqueName());
+	Parent.Graph->SetQuestlineID(UniqueName());
+	UEdGraph& ChildRoot = *Child.Graph->QuestlineEdGraph;
+	auto* ChildEntry = CastChecked<UQuestlineNode_Entry>(EntryOf(ChildRoot));
+	ChildEntry->bShowDeactivationPins = true;
+	FPropertyChangedEvent Changed(FindFProperty<FBoolProperty>(UQuestlineNode_Entry::StaticClass(),
+		GET_MEMBER_NAME_CHECKED(UQuestlineNode_Entry, bShowDeactivationPins)));
+	ChildEntry->PostEditChangeProperty(Changed);
+	auto* Forward = AddNode<UQuestlineNode_AddFact>(ChildRoot);
+	TArray<UQuestlineNode_Step*> Steps;
+	ChildRoot.GetNodesOfClass(Steps);
+	if (!TestNotNull(TEXT("Entry exposes its Deactivated output"), ChildEntry->FindPin(TEXT("Deactivated"), EGPD_Output))
+		|| !TestTrue(TEXT("The child runs one objective on entry and another on deactivation through a utility node"),
+		Steps.Num() == 2 && Wire(ChildEntry, TEXT("Entered"), Steps[0], TEXT("Activate"))
+		&& Wire(ChildEntry, TEXT("Deactivated"), Forward, TEXT("Enter"))
+		&& Wire(Forward, TEXT("Forward"), Steps[1], TEXT("Activate")))) return false;
+
+	UEdGraph& ParentRoot = *Parent.Graph->QuestlineEdGraph;
+	for (const TCHAR* Label : {TEXT("Left"), TEXT("Right")})
+	{
+		auto* Placement = AddNode<UQuestlineNode_LinkedQuestline>(ParentRoot);
+		Placement->NodeLabel = FText::FromString(Label);
+		Placement->LinkedGraph = Child.Graph;
+		Placement->RebuildOutcomePinsFromLinkedGraph();
+		if (!TestTrue(TEXT("Both copies are reachable"), Wire(EntryOf(ParentRoot), TEXT("Entered"), Placement, TEXT("Activate"))))
+			return false;
+	}
+
+	FQuestlineGraphCompiler Compiler;
+	if (!TestTrue(TEXT("Compile the parent with both placements"), Compiler.Compile(Parent.Graph))) return false;
+	for (const bool bLeft : {true, false})
+	{
+		const TCHAR* Placement = bLeft ? TEXT("Left") : TEXT("Right");
+		const TCHAR* Second = bLeft ? TEXT("Left.Second") : TEXT("Right.Second");
+		const TCHAR* OtherSecond = bLeft ? TEXT("Right.Second") : TEXT("Left.Second");
+		const FQuestWorld Game;
+		USimpleQuestBlueprintLibrary::StartQuestline(Game.World, Parent.Graph);
+		if (!TestTrue(TEXT("Both placements start before deactivation"),
+			Game.IsActive(*Parent.Graph, TEXT("Left.First")) && Game.IsActive(*Parent.Graph, TEXT("Right.First")))) return false;
+		USimpleQuestBlueprintLibrary::DeactivateQuest(Game.World, StepTag(*Parent.Graph, Placement));
+		// The public lookup also returns aliases. Verify the contextual tag of the objective that actually started.
+		const FGameplayTag OwnTag = StepTag(*Parent.Graph, Second);
+		const FGameplayTag OtherTag = StepTag(*Parent.Graph, OtherSecond);
+		const auto* Own = USimpleQuestBlueprintLibrary::GetActiveObjectiveForTag(Game.World, OwnTag);
+		const auto* Other = USimpleQuestBlueprintLibrary::GetActiveObjectiveForTag(Game.World, OtherTag);
+		TestTrue(FString::Printf(TEXT("%s starts its own deactivation objective"), Placement), Own && Own->GetOwningStepTag() == OwnTag);
+		TestFalse(FString::Printf(TEXT("%s cannot start the other placement's objective"), Placement),
+			Other && Other->GetOwningStepTag() == OtherTag);
+	}
 	return true;
 }
 
